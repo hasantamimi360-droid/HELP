@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>محل الألبسة | لوحة التحليلات</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Readex+Pro:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./dashboard.modern.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+</head>
+<body>
+<div id="login-screen" class="auth">
+  <div class="auth-shell">
+    <section class="auth-form">
+      <div class="brand">
+        <div class="brand-mark">AL</div>
+        <div>
+          <h1>محل الألبسة</h1>
+          <p>لوحة تحليلات متقدمة مرتبطة مباشرة بقاعدة بيانات المشروع.</p>
+        </div>
+      </div>
+
+      <div class="steps" id="login-steps">
+        <div class="dot active" id="dot-1"></div>
+        <div class="dot" id="dot-2"></div>
+      </div>
+
+      <div class="step active" id="step-1">
+        <div class="step-title"><span class="step-num">1</span>إعداد الاتصال</div>
+        <div class="helper">
+          أدخل رابط مشروع Supabase ومفتاح <code>anon</code> مرة واحدة لهذا المتصفح،
+          ثم انتقل إلى تسجيل الدخول.
+        </div>
+        <div class="field">
+          <label for="sb-url">Supabase Project URL</label>
+          <input id="sb-url" type="url" placeholder="https://xxxxxxxxxxxx.supabase.co" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="sb-key">Anon Public Key</label>
+          <input id="sb-key" type="text" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." autocomplete="off">
+        </div>
+        <div id="conn-msg" class="msg"></div>
+        <div class="actions">
+          <button class="btn btn-primary" id="btn-connect" onclick="saveConnection()">
+            <span id="btn-connect-lbl">حفظ الإعدادات والمتابعة</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="step" id="step-2">
+        <div class="step-title"><span class="step-num">2</span>تسجيل الدخول</div>
+        <div class="helper">
+          الجلسة تُحفظ محليًا وتُجدد تلقائيًا بعد تحديث الصفحة ما دام حساب Supabase صالحًا.
+        </div>
+        <div class="field">
+          <label for="email-input">البريد الإلكتروني</label>
+          <input id="email-input" type="email" placeholder="email@example.com" autocomplete="email">
+        </div>
+        <div class="field">
+          <label for="pass-input">كلمة المرور</label>
+          <input id="pass-input" type="password" placeholder="••••••••" autocomplete="current-password">
+        </div>
+        <div id="login-msg" class="msg"></div>
+        <div class="actions">
+          <button class="btn btn-primary" id="btn-login" onclick="doLogin()">
+            <span id="btn-login-lbl">تسجيل الدخول</span>
+          </button>
+          <button class="btn btn-outline" id="login-edit-connection-btn" onclick="goStep(1)">تعديل بيانات الاتصال</button>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div id="app">
+  <div class="shell">
+    <button class="side-backdrop" id="side-backdrop" type="button" onclick="closeSidebar()" aria-label="إغلاق القائمة"></button>
+    <aside class="side" id="side-drawer" aria-hidden="true">
+      <div class="side-head">
+        <div class="side-brand">
+          <div class="side-mark">AL</div>
+          <div>
+            <h2>محل الألبسة</h2>
+            <p>لوحة التحليلات والمراقبة</p>
+          </div>
+        </div>
+        <button class="side-close" type="button" onclick="closeSidebar()" aria-label="إغلاق القائمة">×</button>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="today" onclick="switchTab('today')"><strong>اليوم</strong><span>أهم أرقام اليوم</span></button>
+        <button class="nav-btn" data-tab="sales" onclick="switchTab('sales')"><strong>المبيعات</strong><span>الفواتير، السطور، والربحية</span></button>
+        <button class="nav-btn" data-tab="inventory" onclick="switchTab('inventory')"><strong>المخزون</strong><span>الكميات، القيمة، والتنبيهات</span></button>
+        <button class="nav-btn" data-tab="debts" onclick="switchTab('debts')"><strong>الديون</strong><span>الذمم المفتوحة وأعمارها</span></button>
+        <button class="nav-btn" data-tab="monthly" onclick="switchTab('monthly')"><strong>الأداء الشهري</strong><span>مقارنة شهرية شاملة</span></button>
+        <button class="nav-btn" data-tab="purchases" onclick="switchTab('purchases')"><strong>المشتريات</strong><span>تكلفة الشراء والمواد</span></button>
+        <button class="nav-btn" data-tab="settings" onclick="switchTab('settings')"><strong>الإعدادات</strong><span>الاتصال، المظهر، والجلسة</span></button>
+      </nav>
+
+      <div class="user">
+        <div class="panel user-card">
+          <div class="avatar" id="user-avatar">A</div>
+          <div class="user-meta">
+            <strong id="user-handle">مستخدم</strong>
+            <span id="user-email">-</span>
+          </div>
+        </div>
+        <div class="user-actions">
+          <button class="btn btn-outline" id="sidebar-edit-connection-btn" onclick="closeSidebar(); editConnection()">تعديل الاتصال</button>
+          <button class="btn btn-danger" onclick="closeSidebar(); doLogout()">تسجيل الخروج</button>
+        </div>
+      </div>
+    </aside>
+
+    <section class="main">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow hidden" id="page-eyebrow"></div>
+          <h1 class="page-title" id="page-title">لوحة اليوم</h1>
+          <p class="page-sub hidden" id="page-sub"></p>
+        </div>
+        <div class="top-actions">
+          <button class="menu-toggle" id="sidebar-toggle" type="button" onclick="toggleSidebar()" aria-controls="side-drawer" aria-expanded="false">
+            <span class="menu-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>القائمة</span>
+          </button>
+          <div class="live-pill">
+            <span class="status-dot" id="sync-dot-main"></span>
+            <span id="sync-label-main">جاري التهيئة...</span>
+          </div>
+          <button class="btn btn-outline" onclick="manualRefresh()">تحديث الآن</button>
+        </div>
+      </header>
+
+      <div class="tab active" id="tab-today">
+        <div id="today-content" class="card muted">جاري التحميل...</div>
+      </div>
+
+      <div class="tab" id="tab-sales">
+        <section class="card filters" id="sales-filters">
+          <div class="head">
+            <div>
+              <strong>فلترة المبيعات</strong>
+            </div>
+          </div>
+          <div class="filter-row">
+            <div class="filter"><label for="sales-from">من</label><input id="sales-from" type="date"></div>
+            <div class="filter"><label for="sales-to">إلى</label><input id="sales-to" type="date"></div>
+            <div class="quick-presets">
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('sales','today')">اليوم</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('sales','yesterday')">أمس</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('sales','this_week')">هذا الأسبوع</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('sales','this_month')">هذا الشهر</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('sales','last_month')">الشهر الماضي</button>
+            </div>
+            <button class="btn btn-primary" onclick="loadSales()">تطبيق</button>
+          </div>
+        </section>
+        <div id="sales-content" class="card muted">جاري التحميل...</div>
+      </div>
+
+      <div class="tab" id="tab-inventory">
+        <div id="inventory-content" class="card muted">جاري التحميل...</div>
+      </div>
+
+      <div class="tab" id="tab-debts">
+        <div id="debts-content" class="card muted">جاري التحميل...</div>
+      </div>
+
+      <div class="tab" id="tab-monthly">
+        <div id="monthly-content" class="card muted">جاري التحميل...</div>
+      </div>
+
+      <div class="tab" id="tab-purchases">
+        <section class="card filters" id="purchases-filters">
+          <div class="head">
+            <div>
+              <strong>فلترة المشتريات</strong>
+            </div>
+          </div>
+          <div class="filter-row">
+            <div class="filter"><label for="pur-from">من</label><input id="pur-from" type="date"></div>
+            <div class="filter"><label for="pur-to">إلى</label><input id="pur-to" type="date"></div>
+            <div class="quick-presets">
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('purchases','today')">اليوم</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('purchases','yesterday')">أمس</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('purchases','this_week')">هذا الأسبوع</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('purchases','this_month')">هذا الشهر</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('purchases','last_month')">الشهر الماضي</button>
+            </div>
+            <button class="btn btn-primary" onclick="loadPurchases()">تطبيق</button>
+          </div>
+        </section>
+        <div id="purchases-content" class="card muted">جاري التحميل...</div>
+      </div>
+
+      <div class="tab" id="tab-settings">
+        <div class="settings">
+          <section class="card" id="connection-settings-card">
+            <div class="head">
+              <div>
+                <strong>إعدادات الاتصال</strong>
+                <span>مراجعة المشروع الحالي أو تعديل الاتصال المحفوظ لهذا المتصفح.</span>
+              </div>
+            </div>
+            <div class="meta-grid">
+              <div class="meta"><small>المشروع الحالي</small><strong id="conn-project-label">غير محدد</strong></div>
+              <div class="meta"><small>حالة الإعدادات</small><strong id="conn-status-label">غير محفوظة</strong></div>
+              <div class="meta"><small>آخر بريد مستخدم</small><strong id="last-user-label">-</strong></div>
+            </div>
+            <div class="actions">
+              <button class="btn btn-outline" id="settings-edit-connection-btn" onclick="editConnection()">تعديل الاتصال</button>
+              <button class="btn btn-danger" id="settings-clear-connection-btn" onclick="clearConnection()">مسح الإعدادات والجلسة</button>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="head">
+              <div>
+                <strong>أنماط الألوان</strong>
+              </div>
+            </div>
+            <div class="theme-grid" id="theme-grid"></div>
+          </section>
+
+          <section class="card">
+            <div class="head">
+              <div>
+                <strong>حجم الخط</strong>
+              </div>
+            </div>
+            <div class="font-row">
+              <button class="font-btn" id="fs-xsmall" onclick="setFontSize('xsmall')">صغير جدًا</button>
+              <button class="font-btn" id="fs-small" onclick="setFontSize('small')">صغير</button>
+              <button class="font-btn" id="fs-medium" onclick="setFontSize('medium')">متوسط</button>
+              <button class="font-btn" id="fs-large" onclick="setFontSize('large')">كبير</button>
+              <button class="font-btn" id="fs-xlarge" onclick="setFontSize('xlarge')">كبير جدًا</button>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <section class="sticky-tools">
+        <div class="sticky-tools-main">
+          <button class="btn btn-soft" id="back-btn" onclick="goBackTab()">رجوع</button>
+          <button class="btn btn-soft" id="period-btn" onclick="focusPeriodTools()">تغيير الفترة</button>
+          <button class="btn btn-outline" onclick="manualRefresh()">تحديث</button>
+        </div>
+        <div class="sticky-tools-actions">
+          <button class="btn btn-outline" id="export-btn" onclick="exportActiveReport()">تصدير Excel</button>
+          <button class="btn btn-outline" id="print-btn" onclick="printActiveReport()">طباعة PDF</button>
+          <button class="btn btn-outline" id="copy-btn" onclick="copyActiveReport()">نسخ التقرير</button>
+        </div>
+        <div class="sticky-hint hidden" id="screen-hint"></div>
+      </section>
+    </section>
+  </div>
+
+  <nav class="mobile-nav" id="mobile-nav">
+    <button class="mobile-nav-btn active" data-tab="today" onclick="switchTab('today')">اليوم</button>
+    <button class="mobile-nav-btn" data-tab="sales" onclick="switchTab('sales')">المبيعات</button>
+    <button class="mobile-nav-btn" data-tab="inventory" onclick="switchTab('inventory')">المخزون</button>
+    <button class="mobile-nav-btn" data-tab="debts" onclick="switchTab('debts')">الديون</button>
+    <button class="mobile-nav-btn" data-tab="monthly" onclick="switchTab('monthly')">شهري</button>
+    <button class="mobile-nav-btn" data-tab="purchases" onclick="switchTab('purchases')">المشتريات</button>
+    <button class="mobile-nav-btn" data-tab="settings" onclick="switchTab('settings')">الإعدادات</button>
+  </nav>
+</div>
+
+<script src="./config.js"></script>
+<script src="./dashboard.modern.js"></script>
+</body>
+</html>
