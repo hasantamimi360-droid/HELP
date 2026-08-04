@@ -19,6 +19,8 @@ const viewCache = {
   debts: null,
   monthly: null,
   purchases: null,
+  activity: null,
+  movement: null,
 };
 
 const DEFAULT_CONFIG = window.ALBISA_CONFIG || {};
@@ -39,6 +41,8 @@ const STORAGE = {
   salesTo: 'albisa_sales_to',
   purFrom: 'albisa_pur_from',
   purTo: 'albisa_pur_to',
+  actFrom: 'albisa_act_from',
+  actTo: 'albisa_act_to',
 };
 
 const UI = {
@@ -46,7 +50,21 @@ const UI = {
   inventorySearch: '',
   debtsSearch: '',
   purchasesSearch: '',
+  activitySearch: '',
+  activityUser: '',
+  activityEntity: '',
+  activityAction: '',
+  movementSearch: '',
+  movementVariantId: null,
+  movementStock: '',
   salesInvoiceExpanded: {},
+  // Set by "اعرض الكل" when the row cap is lifted for a screen.
+  salesShowAll: false,
+  inventoryShowAll: false,
+  debtsShowAll: false,
+  purchasesShowAll: false,
+  activityShowAll: false,
+  movementShowAll: false,
 };
 
 const TAB_SCROLL_MEMORY = {};
@@ -70,6 +88,8 @@ const TAB_META = {
   debts: ['تحليل الديون', ''],
   monthly: ['الأداء الشهري', ''],
   purchases: ['تحليل المشتريات', ''],
+  movement: ['حركة مادة', ''],
+  activity: ['سجل النشاط', ''],
   settings: ['الإعدادات', ''],
 };
 
@@ -80,6 +100,8 @@ const TAB_HINTS = {
   debts: '',
   monthly: '',
   purchases: '',
+  movement: '',
+  activity: '',
   settings: '',
 };
 
@@ -209,6 +231,18 @@ function fmtDate(value) {
   }
 }
 
+/// Date plus clock time. The activity log is about *when* something happened,
+/// so the date alone is not enough there.
+function fmtDateTime(value) {
+  if (!value) return '-';
+  const text = String(value).trim();
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if (!match) return fmtDate(value);
+  const [, year, month, day, hour, minute] = match;
+  const stable = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12, 0, 0));
+  return `${UTC_DATE_FORMATTER.format(stable)} ${hour}:${minute}`;
+}
+
 function fmtTime(value = new Date()) {
   try {
     return new Date(value).toLocaleTimeString('ar-IQ', {
@@ -336,8 +370,11 @@ function tone(code) {
   return code === 'g' ? 'tone-g' : code === 'r' ? 'tone-r' : code === 'm' ? 'tone-m' : code === 'b' ? 'tone-b' : code === 's' ? 'tone-s' : 'tone-a';
 }
 
+// `value` is escaped like every other parameter. It used to be interpolated
+// raw, which was safe only for as long as every caller happened to pass a
+// formatted number.
 function kpi(label, value, sub, code = 'a') {
-  return `<article class="kpi ${tone(code)}"><div class="label">${safe(label)}</div><div class="value">${value}</div>${sub ? `<div class="sub">${safe(sub)}</div>` : ''}</article>`;
+  return `<article class="kpi ${tone(code)}"><div class="label">${safe(label)}</div><div class="value">${safe(value)}</div>${sub ? `<div class="sub">${safe(sub)}</div>` : ''}</article>`;
 }
 
 function chip(label, value) {
@@ -353,8 +390,24 @@ function metaStrip(items) {
   return `<section class="card meta-strip">${items.join('')}</section>`;
 }
 
-function table(headers, rows, empty = 'لا توجد بيانات') {
-  return `<div class="table-scroll"><table class="table"><thead><tr>${headers.map((header) => `<th>${safe(header)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${headers.length}" class="muted">${safe(empty)}</td></tr>`}</tbody></table></div>`;
+// Building thousands of <tr> into one innerHTML locks the browser, and a shop
+// phone feels it long before a desktop does. Tables that can grow pass a `cap`
+// key and get the first slice plus a button for the rest.
+const MAX_RENDERED_ROWS = 300;
+
+function showAllRows(kind) {
+  UI[`${kind}ShowAll`] = true;
+  renderActiveTab({ preserveScroll: true });
+}
+
+function table(headers, rows, empty = 'لا توجد بيانات', options = {}) {
+  const cap = options.cap;
+  const capped = Boolean(cap) && !UI[`${cap}ShowAll`] && rows.length > MAX_RENDERED_ROWS;
+  const shown = capped ? rows.slice(0, MAX_RENDERED_ROWS) : rows;
+  const notice = capped
+    ? `<div class="row-cap-note">يُعرض ${fmt(MAX_RENDERED_ROWS)} صف من ${fmt(rows.length)} — استخدم البحث للتضييق، أو <button class="btn btn-soft" onclick="showAllRows('${safe(cap)}')">اعرض الكل</button></div>`
+    : '';
+  return `${notice}<div class="table-scroll"><table class="table"><thead><tr>${headers.map((header) => `<th>${safe(header)}</th>`).join('')}</tr></thead><tbody>${shown.length ? shown.join('') : `<tr><td colspan="${headers.length}" class="muted">${safe(empty)}</td></tr>`}</tbody></table></div>`;
 }
 
 function badgePay(mode) {
@@ -446,7 +499,15 @@ function salesInvoiceDetails(invoices, lines) {
     linesByInvoice.get(key).push(row);
   });
 
-  return `<div class="invoice-detail-stack">${invoices.map((invoice, index) => {
+  // One card per invoice, each with its own nested table. A wide date range
+  // means thousands of them, which is far heavier than a flat table.
+  const capped = !UI.salesShowAll && invoices.length > MAX_RENDERED_ROWS;
+  const shownInvoices = capped ? invoices.slice(0, MAX_RENDERED_ROWS) : invoices;
+  const capNotice = capped
+    ? `<div class="row-cap-note">يُعرض ${fmt(MAX_RENDERED_ROWS)} فاتورة من ${fmt(invoices.length)} — ضيّق الفترة أو البحث، أو <button class="btn btn-soft" onclick="showAllRows('sales')">اعرض الكل</button></div>`
+    : '';
+
+  return `${capNotice}<div class="invoice-detail-stack">${shownInvoices.map((invoice, index) => {
     const key = String(invoice.invoice_id ?? '');
     const encodedKey = encodeURIComponent(key);
     const invoiceLines = linesByInvoice.get(key) || [];
@@ -690,6 +751,8 @@ function initFilters() {
   document.getElementById('sales-to').value = localStorage.getItem(STORAGE.salesTo) || today;
   document.getElementById('pur-from').value = localStorage.getItem(STORAGE.purFrom) || defaultFrom;
   document.getElementById('pur-to').value = localStorage.getItem(STORAGE.purTo) || today;
+  document.getElementById('act-from').value = localStorage.getItem(STORAGE.actFrom) || defaultFrom;
+  document.getElementById('act-to').value = localStorage.getItem(STORAGE.actTo) || today;
 }
 
 function saveFilters() {
@@ -697,6 +760,8 @@ function saveFilters() {
   localStorage.setItem(STORAGE.salesTo, document.getElementById('sales-to').value || '');
   localStorage.setItem(STORAGE.purFrom, document.getElementById('pur-from').value || '');
   localStorage.setItem(STORAGE.purTo, document.getElementById('pur-to').value || '');
+  localStorage.setItem(STORAGE.actFrom, document.getElementById('act-from').value || '');
+  localStorage.setItem(STORAGE.actTo, document.getElementById('act-to').value || '');
 }
 
 function presetRange(preset) {
@@ -731,6 +796,13 @@ function applyDatePreset(scope, preset) {
     document.getElementById('sales-to').value = to;
     saveFilters();
     loadSales();
+    return;
+  }
+  if (scope === 'activity') {
+    document.getElementById('act-from').value = from;
+    document.getElementById('act-to').value = to;
+    saveFilters();
+    loadActivity();
     return;
   }
   document.getElementById('pur-from').value = from;
@@ -985,7 +1057,9 @@ async function query(view, params = {}, retryAuth = true) {
         apikey: SB_KEY,
         Authorization: `Bearer ${ACCESS_TOKEN || SB_KEY}`,
         Accept: 'application/json',
-        Prefer: 'count=exact',
+        // No `Prefer: count=exact`. It made PostgreSQL count the whole matching
+        // set on every single request, and the resulting Content-Range header
+        // was never read anywhere. Row counts come from the returned array.
       },
     });
   } catch (error) {
@@ -1026,7 +1100,7 @@ function updateActionBar() {
   const hintEl = document.getElementById('screen-hint');
 
   backBtn.disabled = tabHistory.length === 0 && activeTab === 'today';
-  periodBtn.disabled = !['sales', 'purchases'].includes(activeTab);
+  periodBtn.disabled = !['sales', 'purchases', 'activity'].includes(activeTab);
   periodBtn.classList.toggle('is-muted', periodBtn.disabled);
 
   const exportEnabled = activeTab !== 'settings';
@@ -1087,7 +1161,7 @@ function setPage(tab) {
 }
 
 function renderActiveTab(options = {}) {
-  const renderFn = { today: renderToday, sales: renderSales, inventory: renderInventory, debts: renderDebts, monthly: renderMonthly, purchases: renderPurchases }[activeTab];
+  const renderFn = { today: renderToday, sales: renderSales, inventory: renderInventory, debts: renderDebts, monthly: renderMonthly, purchases: renderPurchases, activity: renderActivity, movement: renderMovement }[activeTab];
   renderWithScroll(activeTab, renderFn, options);
 }
 
@@ -1154,9 +1228,9 @@ function goBackTab() {
 }
 
 function focusPeriodTools() {
-  const targetId = activeTab === 'sales' ? 'sales-filters' : activeTab === 'purchases' ? 'purchases-filters' : '';
+  const targetId = { sales: 'sales-filters', purchases: 'purchases-filters', activity: 'activity-filters' }[activeTab] || '';
   if (!targetId) {
-    showToast('تغيير الفترة متاح في المبيعات والمشتريات فقط');
+    showToast('تغيير الفترة متاح في المبيعات والمشتريات وسجل النشاط');
     return;
   }
   const target = document.getElementById(targetId);
@@ -1225,7 +1299,7 @@ function startAutoRefresh() {
 }
 
 function refreshTab(name, options = {}) {
-  return ({ today: loadToday, sales: loadSales, inventory: loadInventory, debts: loadDebts, monthly: loadMonthly, purchases: loadPurchases }[name] || (() => null))(options);
+  return ({ today: loadToday, sales: loadSales, inventory: loadInventory, debts: loadDebts, monthly: loadMonthly, purchases: loadPurchases, activity: loadActivity, movement: loadMovement }[name] || (() => null))(options);
 }
 
 async function manualRefresh() {
@@ -1243,7 +1317,7 @@ async function manualRefresh() {
 
 function setSearch(kind, value) {
   UI[`${kind}Search`] = value;
-  renderWithScroll(kind, { sales: renderSales, inventory: renderInventory, debts: renderDebts, purchases: renderPurchases }[kind], { preserveScroll: true });
+  renderWithScroll(kind, { sales: renderSales, inventory: renderInventory, debts: renderDebts, purchases: renderPurchases, activity: renderActivity, movement: renderMovement }[kind], { preserveScroll: true });
 }
 
 function getCss(name, fallback = '#94a3b8') {
@@ -1717,7 +1791,7 @@ function renderInventory() {
       ${kpi('تنبيه مخزون', `${low.length} صنف`, 'منخفض أو نافد', low.length ? 'r' : 'g')}
     </div></section>
     ${low.length ? '<div class="alert-box warn">يوجد أصناف منخفضة أو نافدة وتحتاج مراجعة سريعة.</div>' : helperCard('الحالة جيدة', 'لا يوجد حاليًا أصناف نافدة ضمن النتائج المعروضة.')}
-    <section class="card"><div class="head"><div><strong>المخزون الكامل</strong><span>هذه القائمة تعرض جميع الأصناف بعد البحث الحالي.</span></div><small>${data.length} سجل</small></div>${table(['المنتج', 'الفئة', 'المقاس', 'اللون', 'الكمية', 'متوسط التكلفة', 'قيمة المخزون', 'الحد الأدنى', 'الحالة'], rows, 'لا توجد بيانات مخزون')}</section>
+    <section class="card"><div class="head"><div><strong>المخزون الكامل</strong><span>هذه القائمة تعرض جميع الأصناف بعد البحث الحالي.</span></div><small>${data.length} سجل</small></div>${table(['المنتج', 'الفئة', 'المقاس', 'اللون', 'الكمية', 'متوسط التكلفة', 'قيمة المخزون', 'الحد الأدنى', 'الحالة'], rows, 'لا توجد بيانات مخزون', { cap: 'inventory' })}</section>
   </div>`;
 
   loadExportModel('inventory', {
@@ -1782,7 +1856,7 @@ function renderDebts() {
       ${kpi('+60 يوم', iqd(bucket.danger), 'خطر', 'r')}
     </div></section>
     <section class="card"><div class="head"><div><strong>ملخص الديون لكل عميل</strong><span>هذه القائمة تعرض أعلى العملاء مديونية ضمن نتائج البحث الحالية.</span></div><small>${summary.length} عميل</small></div>${table(['العميل', 'رمزه', 'الهاتف', 'إجمالي الدين', 'فواتير مفتوحة', 'آخر فاتورة آجل'], rows1, 'لا توجد ديون مستحقة')}</section>
-    <section class="card"><div class="head"><div><strong>أعمار الديون حسب الفاتورة</strong><span>الأحمر يعني أن الفاتورة تجاوزت 60 يومًا.</span></div><small>${aging.length} فاتورة</small></div>${table(['العميل', '#', 'تاريخ الفاتورة', 'المبلغ المستحق', 'أيام التأخر', 'التصنيف'], rows2, 'لا توجد بيانات أعمار ديون')}</section>
+    <section class="card"><div class="head"><div><strong>أعمار الديون حسب الفاتورة</strong><span>الأحمر يعني أن الفاتورة تجاوزت 60 يومًا.</span></div><small>${aging.length} فاتورة</small></div>${table(['العميل', '#', 'تاريخ الفاتورة', 'المبلغ المستحق', 'أيام التأخر', 'التصنيف'], rows2, 'لا توجد بيانات أعمار ديون', { cap: 'debts' })}</section>
   </div>`;
 
   loadExportModel('debts', {
@@ -1886,7 +1960,7 @@ function renderPurchases() {
       ${kpi('إجمالي الكميات', `${fmt(totalQty)} وحدة`, '', 'g')}
       ${kpi('عدد السجلات', `${data.length} سطر`, '', 's')}
     </div></section>
-    <section class="card"><div class="head"><div><strong>تفاصيل المشتريات</strong><span>كل سطر شراء مسجل ضمن الفترة ونتائج البحث الحالية.</span></div><small>${data.length} سجل</small></div>${table(['#', 'التاريخ', 'الشركة', 'المنتج', 'المقاس', 'اللون', 'الكمية', 'التكلفة', 'سعر البيع', 'إجمالي التكلفة'], rows, 'لا توجد مشتريات في هذه الفترة')}</section>
+    <section class="card"><div class="head"><div><strong>تفاصيل المشتريات</strong><span>كل سطر شراء مسجل ضمن الفترة ونتائج البحث الحالية.</span></div><small>${data.length} سجل</small></div>${table(['#', 'التاريخ', 'الشركة', 'المنتج', 'المقاس', 'اللون', 'الكمية', 'التكلفة', 'سعر البيع', 'إجمالي التكلفة'], rows, 'لا توجد مشتريات في هذه الفترة', { cap: 'purchases' })}</section>
   </div>`;
 
   loadExportModel('purchases', {
@@ -1909,6 +1983,596 @@ document.addEventListener('keydown', (event) => {
   if (document.getElementById('step-1').classList.contains('active')) saveConnection();
   else if (document.getElementById('step-2').classList.contains('active')) doLogin();
 });
+
+/* ---------------------------------------------------------------- حركة مادة */
+
+const MOVEMENT_LABELS = {
+  purchase_in: { label: 'شراء (دخول)', cls: 'row-good', sign: '+' },
+  sales_return_in: { label: 'مرتجع بيع (دخول)', cls: 'row-good', sign: '+' },
+  sale_out: { label: 'بيع (خروج)', cls: '', sign: '−' },
+  purchase_return_out: { label: 'مرتجع شراء (خروج)', cls: 'row-warn', sign: '−' },
+};
+
+function movementLabel(type) {
+  return MOVEMENT_LABELS[type] || { label: type || '-', cls: '', sign: '' };
+}
+
+function variantTitle(item) {
+  if (!item) return '-';
+  const bits = [item.model_name, item.size_label, item.color_name].filter(Boolean);
+  return bits.join(' • ') || item.barcode || '-';
+}
+
+/// Sold-through: how much of everything that ever arrived has left again.
+function sellThrough(totalIn, totalOut) {
+  const inQty = fv(totalIn);
+  if (inQty <= 0) return 0;
+  return Math.min(100, (fv(totalOut) / inQty) * 100);
+}
+
+function movementStockState(item) {
+  const stock = fv(item.current_stock);
+  if (stock <= 0) return { key: 'out', label: 'نفدت الكمية', cls: 'num-neg' };
+  if (fv(item.total_in) > 0 && stock < fv(item.total_in) * 0.2) {
+    return { key: 'low', label: 'أوشكت على النفاد', cls: 'num-warn' };
+  }
+  return { key: 'in', label: 'متوفرة', cls: 'num-pos' };
+}
+
+function movementFilterItems(items) {
+  const term = UI.movementSearch;
+  return items.filter((item) => {
+    if (UI.movementStock && movementStockState(item).key !== UI.movementStock) return false;
+    if (!term) return true;
+    return containsText(
+      [item.barcode, item.model_name, item.category_name, item.size_label, item.color_name],
+      term,
+    );
+  });
+}
+
+function setMovementStock(value) {
+  UI.movementStock = value;
+  renderWithScroll('movement', renderMovement, { preserveScroll: true });
+}
+
+function clearMovementSelection() {
+  UI.movementVariantId = null;
+  if (viewCache.movement) viewCache.movement.detail = null;
+  renderWithScroll('movement', renderMovement, { preserveScroll: true });
+}
+
+async function loadMovement(options = {}) {
+  const el = document.getElementById('movement-content');
+  const hasCache = Boolean(viewCache.movement);
+  if (!hasCache) el.innerHTML = loader();
+  try {
+    const items = await queryAll(
+      'v_variant_movement_summary',
+      [['order', 'model_name.asc']],
+      1000,
+    );
+    viewCache.movement = { items, detail: viewCache.movement?.detail || null, exportModel: null };
+    renderWithScroll('movement', renderMovement, hasCache ? { preserveScroll: true, ...options } : options);
+    tabLoaded.movement = true;
+  } catch (error) {
+    if (hasCache) {
+      showToast('تعذر تحديث قائمة المواد');
+      return;
+    }
+    el.innerHTML = err(error.message);
+  }
+}
+
+/// Loads the full trail for one item only. Pulling every movement for every
+/// item at once would be thousands of rows for no reason.
+async function selectMovementVariant(variantId) {
+  const id = Number(variantId);
+  if (!id || !viewCache.movement) return;
+  UI.movementVariantId = id;
+  const el = document.getElementById('movement-content');
+  el.innerHTML = loader();
+  try {
+    const [moves, batches] = await Promise.all([
+      queryAll('v_inventory_movements', [['variant_id', `eq.${id}`], ['order', 'moved_at_ts.asc']], 1000),
+      queryAll('v_variant_batches', [['variant_id', `eq.${id}`], ['order', 'created_at_ts.asc']], 500),
+    ]);
+    viewCache.movement.detail = { variantId: id, moves, batches };
+    renderWithScroll('movement', renderMovement, {});
+  } catch (error) {
+    el.innerHTML = err(error.message);
+  }
+}
+
+function renderMovementPicker() {
+  const cache = viewCache.movement;
+  const items = movementFilterItems(cache.items);
+
+  const stockOptions = [
+    { value: '', label: 'كل الحالات' },
+    { value: 'in', label: 'متوفرة' },
+    { value: 'low', label: 'أوشكت على النفاد' },
+    { value: 'out', label: 'نفدت الكمية' },
+  ];
+
+  const rows = items.map((item) => {
+    const state = movementStockState(item);
+    return `<tr class="${state.key === 'out' ? 'row-danger' : state.key === 'low' ? 'row-warn' : ''}">
+      <td class="ltr">${txt(item.barcode)}</td>
+      <td class="num-neutral">${txt(item.model_name)}</td>
+      <td>${txt(item.category_name)}</td>
+      <td>${txt(item.size_label)}</td>
+      <td>${txt(item.color_name)}</td>
+      <td class="num-pos">${fmt(item.total_in)}</td>
+      <td>${fmt(item.total_out)}</td>
+      <td class="${state.cls}">${fmt(item.current_stock)}</td>
+      <td>${state.label}</td>
+      <td><button class="btn btn-soft" onclick="selectMovementVariant(${iv(item.variant_id)})">تتبّع</button></td>
+    </tr>`;
+  });
+
+  const totalIn = items.reduce((sum, item) => sum + fv(item.total_in), 0);
+  const totalOut = items.reduce((sum, item) => sum + fv(item.total_out), 0);
+  const totalStock = items.reduce((sum, item) => sum + fv(item.current_stock), 0);
+  const outCount = items.filter((item) => movementStockState(item).key === 'out').length;
+
+  loadExportModel('movement', {
+    filename: `albisa-items-${ymd()}.csv`,
+    headers: ['الباركود', 'الموديل', 'الفئة', 'القياس', 'اللون', 'إجمالي الداخل', 'إجمالي الخارج', 'المتبقي'],
+    rows: items.map((item) => [item.barcode, item.model_name, item.category_name, item.size_label, item.color_name, item.total_in, item.total_out, item.current_stock]),
+    copyText: `حركة المواد\nعدد المواد: ${items.length}\nإجمالي الداخل: ${fmt(totalIn)}\nإجمالي الخارج: ${fmt(totalOut)}\nالمتبقي: ${fmt(totalStock)}\nنفدت: ${outCount}`,
+    printTitle: 'حركة المواد',
+  });
+
+  return `<div class="screen-stack">
+    ${metaStrip([chip('عدد المواد', fmt(items.length)), chip('إجمالي الداخل', fmt(totalIn)), chip('إجمالي الخارج', fmt(totalOut)), chip('المتبقي', fmt(totalStock))])}
+    ${searchToolbar({ title: '', text: '', search: { id: 'movement-search', placeholder: 'ابحث بالباركود أو الموديل أو اللون أو القياس...', value: UI.movementSearch, oninput: "setSearch('movement', this.value)" }, results: `${items.length} مادة بعد التصفية` })}
+    <section class="card"><div class="kpis">
+      ${kpi('إجمالي الداخل', fmt(totalIn), 'قطعة دخلت المخزون', 'g')}
+      ${kpi('إجمالي الخارج', fmt(totalOut), 'قطعة خرجت', 'm')}
+      ${kpi('المتبقي حاليًا', fmt(totalStock), 'قطعة في المخزون', 'b')}
+      ${kpi('مواد نفدت', fmt(outCount), 'وصلت إلى صفر', 'r')}
+    </div></section>
+    <section class="card">
+      <div class="head"><div><strong>اختر مادة لتتبّعها</strong><span>اضغط «تتبّع» لعرض كل حركة على المادة منذ دخولها.</span></div></div>
+      <div class="filter-row">
+        ${selectFilter('movement-stock', 'حالة الكمية', stockOptions, UI.movementStock, 'setMovementStock(this.value)')}
+      </div>
+      ${table(['الباركود', 'الموديل', 'الفئة', 'القياس', 'اللون', 'الداخل', 'الخارج', 'المتبقي', 'الحالة', ''], rows, 'لا توجد مواد مطابقة', { cap: 'movement' })}
+    </section>
+  </div>`;
+}
+
+function renderMovementDetail() {
+  const cache = viewCache.movement;
+  const detail = cache.detail;
+  const item = cache.items.find((row) => iv(row.variant_id) === detail.variantId);
+  const moves = detail.moves;
+  const batches = detail.batches;
+
+  const totalIn = moves.filter((m) => iv(m.direction) === 1).reduce((s, m) => s + fv(m.qty), 0);
+  const totalOut = moves.filter((m) => iv(m.direction) === -1).reduce((s, m) => s + fv(m.qty), 0);
+  const balance = totalIn - totalOut;
+  const purchaseCost = moves.filter((m) => m.movement_type === 'purchase_in').reduce((s, m) => s + fv(m.value_amount), 0);
+  const salesValue = moves.filter((m) => m.movement_type === 'sale_out').reduce((s, m) => s + fv(m.value_amount), 0);
+  const remainingValue = batches.reduce((s, b) => s + fv(b.remaining_value), 0);
+  const state = item ? movementStockState(item) : { label: '-', cls: '' };
+  const rate = sellThrough(totalIn, totalOut);
+
+  const moveRows = moves
+    .slice()
+    .reverse()
+    .map((m) => {
+      const meta = movementLabel(m.movement_type);
+      const signed = iv(m.direction) === 1 ? `+${fmt(m.qty)}` : `−${fmt(m.qty)}`;
+      return `<tr class="${meta.cls}">
+        <td class="ltr">${fmtDateTime(m.moved_at_ts)}</td>
+        <td>${meta.label}</td>
+        <td class="${iv(m.direction) === 1 ? 'num-pos' : 'num-neg'}">${signed}</td>
+        <td class="num-neutral">${fmt(m.running_balance)}</td>
+        <td>${iv(m.direction) === 1 ? iqd(m.unit_cost) : iqd(m.unit_price)}</td>
+        <td>${iqd(m.value_amount)}</td>
+        <td class="ltr">${txt(m.reference_id)}</td>
+        <td>${txt(m.counterparty, '—')}</td>
+      </tr>`;
+    });
+
+  const batchRows = batches.map((b) => `<tr class="${fv(b.qty_remaining) > 0 ? 'row-good' : ''}">
+    <td class="ltr">${fmtDate(b.created_at_ts)}</td>
+    <td class="ltr">${txt(b.invoice_id, '—')}</td>
+    <td>${fmt(b.qty_in)}</td>
+    <td>${fmt(b.qty_consumed)}</td>
+    <td class="${fv(b.qty_remaining) > 0 ? 'num-pos' : 'num-neg'}">${fmt(b.qty_remaining)}</td>
+    <td>${iqd(b.unit_cost)}</td>
+    <td>${iqd(b.remaining_value)}</td>
+  </tr>`);
+
+  loadExportModel('movement', {
+    filename: `albisa-movement-${item ? item.barcode : detail.variantId}-${ymd()}.csv`,
+    headers: ['التاريخ', 'نوع الحركة', 'الكمية', 'الرصيد بعدها', 'سعر الوحدة', 'القيمة', 'المرجع', 'الجهة'],
+    rows: moves.slice().reverse().map((m) => [
+      fmtDateTime(m.moved_at_ts),
+      movementLabel(m.movement_type).label,
+      `${iv(m.direction) === 1 ? '+' : '-'}${fv(m.qty)}`,
+      m.running_balance,
+      iv(m.direction) === 1 ? m.unit_cost : m.unit_price,
+      m.value_amount,
+      m.reference_id,
+      m.counterparty,
+    ]),
+    copyText: `حركة مادة: ${variantTitle(item)}\nالباركود: ${item ? item.barcode : '-'}\nإجمالي الداخل: ${fmt(totalIn)}\nإجمالي الخارج: ${fmt(totalOut)}\nالمتبقي: ${fmt(balance)}\nتكلفة الشراء: ${iqd(purchaseCost)}\nقيمة المبيعات: ${iqd(salesValue)}\nعدد الحركات: ${moves.length}`,
+    printTitle: `حركة مادة - ${variantTitle(item)}`,
+  });
+
+  return `<div class="screen-stack">
+    ${metaStrip([
+      chip('الباركود', item ? item.barcode : '-'),
+      chip('المادة', variantTitle(item)),
+      chip('الفئة', item ? item.category_name : '-'),
+      chip('الحالة', state.label),
+    ])}
+    <section class="card">
+      <div class="head">
+        <div><strong>${safe(variantTitle(item))}</strong><span>كل حركة على هذه المادة منذ أول دخول لها.</span></div>
+        <button class="btn btn-outline" onclick="clearMovementSelection()">رجوع للقائمة</button>
+      </div>
+      <div class="kpis">
+        ${kpi('إجمالي الداخل', fmt(totalIn), 'قطعة', 'g')}
+        ${kpi('إجمالي الخارج', fmt(totalOut), 'قطعة', 'm')}
+        ${kpi('المتبقي', fmt(balance), state.label, balance > 0 ? 'b' : 'r')}
+        ${kpi('نسبة التصريف', `${rate.toFixed(0)}%`, 'مما دخل', 'a')}
+      </div>
+    </section>
+    <section class="card"><div class="kpis">
+      ${kpi('تكلفة الشراء', iqd(purchaseCost), 'إجمالي ما دفع', 'm')}
+      ${kpi('قيمة المبيعات', iqd(salesValue), 'إجمالي ما بيع', 'g')}
+      ${kpi('قيمة المتبقي', iqd(remainingValue), 'بسعر التكلفة', 'b')}
+      ${kpi('عدد الحركات', fmt(moves.length), 'حركة مسجّلة', 'a')}
+    </div></section>
+    <section class="card">
+      <div class="head"><div><strong>سجل الحركة</strong><span>الأحدث أولًا. عمود «الرصيد بعدها» يبيّن الكمية المتبقية عقب كل حركة.</span></div><small>${moves.length} حركة</small></div>
+      ${table(['التاريخ', 'نوع الحركة', 'الكمية', 'الرصيد بعدها', 'سعر الوحدة', 'القيمة', 'المرجع', 'الجهة'], moveRows, 'لا توجد حركات على هذه المادة')}
+    </section>
+    <section class="card">
+      <div class="head"><div><strong>الدفعات</strong><span>كل دفعة شراء وما تبقّى منها فعليًا وبأي تكلفة دخلت.</span></div><small>${batches.length} دفعة</small></div>
+      ${table(['تاريخ الدخول', 'فاتورة الشراء', 'الكمية الداخلة', 'المستهلك', 'المتبقي', 'تكلفة الوحدة', 'قيمة المتبقي'], batchRows, 'لا توجد دفعات مسجّلة')}
+    </section>
+  </div>`;
+}
+
+function renderMovement() {
+  const cache = viewCache.movement;
+  const el = document.getElementById('movement-content');
+  if (!cache) return;
+  clearCharts();
+
+  el.innerHTML = cache.detail && UI.movementVariantId ? renderMovementDetail() : renderMovementPicker();
+  setStatus('live', `آخر تحديث ${fmtTime()}`);
+}
+
+/* ---------------------------------------------------------------- سجل النشاط */
+
+// Same wording as the desktop activity screen, so the two never read
+// differently for the same record.
+const ACTIVITY_ENTITY_LABELS = {
+  app_activity: 'نشاط التطبيق',
+  auth: 'المصادقة',
+  settings: 'الإعدادات',
+  sales_invoice: 'فاتورة بيع',
+  purchase_invoice: 'فاتورة شراء',
+  sales_return: 'مرتجع بيع',
+  purchase_return: 'مرتجع شراء',
+  inventory_variant: 'عنصر مخزون',
+  system_user: 'مستخدم نظام',
+  expense: 'مصروف',
+  activation: 'التفعيل',
+  backup_checkpoint: 'نسخة احتياطية',
+  credit_aging_alert: 'تنبيه ذمم',
+};
+
+const ACTIVITY_ACTION_LABELS = {
+  create: 'إنشاء',
+  update: 'تعديل',
+  delete: 'حذف',
+  cancel: 'إلغاء',
+  deactivate: 'تعطيل',
+  replace_lines: 'استبدال السطور',
+  settle_to_cash: 'تحصيل نقدي',
+  login_success: 'نجاح تسجيل الدخول',
+  login_failed: 'فشل تسجيل الدخول',
+  logout: 'تسجيل خروج',
+  app_close: 'إغلاق التطبيق',
+  save_settings: 'حفظ الإعدادات',
+  pick_auto_backup_directory: 'اختيار مجلد النسخ التلقائي',
+  run_auto_backup_now: 'تشغيل النسخ التلقائي الآن',
+  checkpoint_backup_created: 'إنشاء نسخة احتياطية',
+  inventory_manual_delete: 'حذف يدوي من المخزون',
+  create_user: 'إنشاء مستخدم',
+  update_user: 'تعديل مستخدم',
+  delete_user: 'حذف مستخدم',
+  daily_aging_alert: 'تنبيه أعمار الديون',
+  activation_success: 'نجاح التفعيل',
+  activation_failed: 'فشل التفعيل',
+  activation_attempt: 'محاولة تفعيل',
+  activation_invalid_attempt: 'محاولة تفعيل غير صالحة',
+  activation_locked: 'قفل التفعيل',
+  activation_grace_started: 'بدء فترة السماح',
+};
+
+// Actions grouped by what they mean for the shop, which drives the row colour
+// and the counters at the top of the screen.
+const ACTIVITY_ACTION_KIND = {
+  create: 'create',
+  create_user: 'create',
+  checkpoint_backup_created: 'create',
+  update: 'update',
+  update_user: 'update',
+  replace_lines: 'update',
+  settle_to_cash: 'update',
+  save_settings: 'update',
+  delete: 'delete',
+  delete_user: 'delete',
+  cancel: 'delete',
+  deactivate: 'delete',
+  inventory_manual_delete: 'delete',
+};
+
+const ACTIVITY_DETAIL_LABELS = {
+  action: 'الإجراء',
+  entity_type: 'الكيان',
+  entity_id: 'رقم الكيان',
+  type: 'النوع',
+  sourceinvoiceid: 'رقم الفاتورة الأصل',
+  source_invoice_id: 'رقم الفاتورة الأصل',
+  returntype: 'نوع المرتجع',
+  return_type: 'نوع المرتجع',
+  paymentmode: 'طريقة الدفع',
+  payment_mode: 'طريقة الدفع',
+  customerid: 'رقم العميل',
+  customer_id: 'رقم العميل',
+  invoicediscount: 'خصم الفاتورة',
+  invoice_discount: 'خصم الفاتورة',
+  linescount: 'عدد البنود',
+  lines_count: 'عدد البنود',
+  totalamount: 'إجمالي المبلغ',
+  total_amount: 'إجمالي المبلغ',
+  totalcost: 'إجمالي التكلفة',
+  total_cost: 'إجمالي التكلفة',
+  restoredqty: 'الكمية المُعادة',
+  restored_qty: 'الكمية المُعادة',
+  status: 'الحالة',
+  note: 'الملاحظة',
+  changes: 'التغييرات',
+  username: 'المستخدم',
+  actor_username: 'المستخدم',
+};
+
+function activityEntityLabel(value) {
+  const key = (value || '').trim().toLowerCase();
+  return ACTIVITY_ENTITY_LABELS[key] || (value || '-');
+}
+
+function activityActionLabel(value) {
+  const key = (value || '').trim().toLowerCase();
+  return ACTIVITY_ACTION_LABELS[key] || (value || '-');
+}
+
+function activityActionKind(value) {
+  return ACTIVITY_ACTION_KIND[(value || '').trim().toLowerCase()] || 'other';
+}
+
+function activityDetailValue(value) {
+  if (value === null || value === undefined || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'نعم' : 'لا';
+  const text = String(value).trim();
+  const lower = text.toLowerCase();
+  if (lower === 'full') return 'كلي';
+  if (lower === 'partial') return 'جزئي';
+  if (lower === 'cash') return 'نقد';
+  if (lower === 'credit') return 'آجل';
+  if (lower === 'saved') return 'محفوظة';
+  if (lower === 'draft') return 'مسودة';
+  if (lower === 'modified') return 'معدلة';
+  if (lower === 'true') return 'نعم';
+  if (lower === 'false') return 'لا';
+  if (lower === 'null') return '—';
+  return text;
+}
+
+function activityDetailLabel(key) {
+  const normalized = (key || '').trim().toLowerCase();
+  return ACTIVITY_DETAIL_LABELS[normalized] || key;
+}
+
+/// Turns the JSON blob the app stores into a readable Arabic sentence.
+function formatActivityDetails(raw) {
+  const text = (raw || '').trim();
+  if (!text) return '—';
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  if (parsed === null || typeof parsed !== 'object') return activityDetailValue(parsed);
+
+  const parts = [];
+  Object.entries(parsed).forEach(([key, value]) => {
+    if (value === null || value === undefined || value === '') return;
+
+    // `changes` holds {field: {from, to}} written when an invoice is edited.
+    if (key === 'changes' && typeof value === 'object' && !Array.isArray(value)) {
+      Object.entries(value).forEach(([field, change]) => {
+        if (change && typeof change === 'object' && 'from' in change && 'to' in change) {
+          parts.push(`${activityDetailLabel(field)}: من ${activityDetailValue(change.from)} إلى ${activityDetailValue(change.to)}`);
+        }
+      });
+      return;
+    }
+    if (typeof value === 'object') return;
+    parts.push(`${activityDetailLabel(key)}: ${activityDetailValue(value)}`);
+  });
+
+  return parts.length ? parts.join(' • ') : '—';
+}
+
+function activityRowClass(action) {
+  const kind = activityActionKind(action);
+  if (kind === 'delete') return 'row-danger';
+  if (kind === 'update') return 'row-warn';
+  return '';
+}
+
+function activityFilterRows(rows) {
+  const term = UI.activitySearch;
+  return rows.filter((row) => {
+    if (UI.activityUser && row.actor_username !== UI.activityUser) return false;
+    if (UI.activityEntity && row.entity_type !== UI.activityEntity) return false;
+    if (UI.activityAction && activityActionKind(row.action) !== UI.activityAction) return false;
+    if (!term) return true;
+    return containsText(
+      [
+        row.actor_username,
+        row.entity_type,
+        activityEntityLabel(row.entity_type),
+        row.action,
+        activityActionLabel(row.action),
+        row.entity_id,
+        row.details,
+      ],
+      term,
+    );
+  });
+}
+
+function setActivityFilter(kind, value) {
+  UI[`activity${kind}`] = value;
+  renderWithScroll('activity', renderActivity, { preserveScroll: true });
+}
+
+function selectFilter(id, label, options, selected, handler) {
+  const items = options
+    .map((option) => `<option value="${safe(option.value)}"${option.value === selected ? ' selected' : ''}>${safe(option.label)}</option>`)
+    .join('');
+  return `<div class="filter"><label for="${id}">${safe(label)}</label><select id="${id}" onchange="${handler}">${items}</select></div>`;
+}
+
+async function loadActivity(options = {}) {
+  const el = document.getElementById('activity-content');
+  const hasCache = Boolean(viewCache.activity);
+  if (!hasCache) el.innerHTML = loader();
+  saveFilters();
+  const from = document.getElementById('act-from').value;
+  const to = document.getElementById('act-to').value;
+  try {
+    const data = await queryAll(
+      'v_activity_log',
+      rangeParams('created_at_ts', from, to, [['order', 'created_at_ts.desc']]),
+      1000,
+    );
+    viewCache.activity = { from, to, data, exportModel: null };
+    renderWithScroll('activity', renderActivity, hasCache ? { preserveScroll: true, ...options } : options);
+    tabLoaded.activity = true;
+  } catch (error) {
+    if (hasCache) {
+      showToast('تعذر تحديث سجل النشاط');
+      return;
+    }
+    el.innerHTML = err(error.message);
+  }
+}
+
+function renderActivity() {
+  const cache = viewCache.activity;
+  const el = document.getElementById('activity-content');
+  if (!cache) return;
+  clearCharts();
+
+  const all = cache.data;
+  const rows = activityFilterRows(all);
+
+  const users = [...new Set(all.map((row) => row.actor_username).filter(Boolean))].sort();
+  const entities = [...new Set(all.map((row) => row.entity_type).filter(Boolean))].sort();
+
+  const counts = { create: 0, update: 0, delete: 0, other: 0 };
+  rows.forEach((row) => {
+    counts[activityActionKind(row.action)] += 1;
+  });
+
+  const perUser = {};
+  rows.forEach((row) => {
+    const name = row.actor_username || 'system';
+    perUser[name] = (perUser[name] || 0) + 1;
+  });
+  const userRows = Object.entries(perUser)
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => {
+      const own = rows.filter((row) => (row.actor_username || 'system') === name);
+      const c = own.filter((row) => activityActionKind(row.action) === 'create').length;
+      const u = own.filter((row) => activityActionKind(row.action) === 'update').length;
+      const d = own.filter((row) => activityActionKind(row.action) === 'delete').length;
+      const last = own[0];
+      return `<tr><td class="num-neutral">${txt(name)}</td><td>${fmt(count)}</td><td class="num-pos">${fmt(c)}</td><td>${fmt(u)}</td><td class="${d > 0 ? 'num-neg' : ''}">${fmt(d)}</td><td>${last ? fmtDateTime(last.created_at_ts) : '-'}</td></tr>`;
+    });
+
+  const logRows = rows.map((row) => `<tr class="${activityRowClass(row.action)}">
+    <td class="ltr">${fmtDateTime(row.created_at_ts)}</td>
+    <td class="num-neutral">${txt(row.actor_username)}</td>
+    <td>${txt(activityEntityLabel(row.entity_type))}</td>
+    <td class="ltr">${row.entity_id ? txt(row.entity_id) : '-'}</td>
+    <td>${txt(activityActionLabel(row.action))}</td>
+    <td>${safe(formatActivityDetails(row.details))}</td>
+  </tr>`);
+
+  const userOptions = [{ value: '', label: 'كل المستخدمين' }, ...users.map((name) => ({ value: name, label: name }))];
+  const entityOptions = [{ value: '', label: 'كل الكيانات' }, ...entities.map((name) => ({ value: name, label: activityEntityLabel(name) }))];
+  const actionOptions = [
+    { value: '', label: 'كل الإجراءات' },
+    { value: 'create', label: 'إنشاء' },
+    { value: 'update', label: 'تعديل' },
+    { value: 'delete', label: 'حذف وإلغاء' },
+    { value: 'other', label: 'أخرى' },
+  ];
+
+  el.innerHTML = `<div class="screen-stack">
+    ${metaStrip([chip('إجمالي العمليات', fmt(rows.length)), chip('المستخدمون', `${users.length}`), chip('الفترة', `${fmtDate(cache.from)} → ${fmtDate(cache.to)}`)])}
+    ${searchToolbar({ title: '', text: '', search: { id: 'activity-search', placeholder: 'ابحث في المستخدم أو الإجراء أو التفاصيل...', value: UI.activitySearch, oninput: "setSearch('activity', this.value)" }, results: `${rows.length} عملية بعد التصفية` })}
+    <section class="card"><div class="kpis">
+      ${kpi('إنشاء', fmt(counts.create), 'عمليات إضافة', 'g')}
+      ${kpi('تعديل', fmt(counts.update), 'عمليات تحديث', 'm')}
+      ${kpi('حذف وإلغاء', fmt(counts.delete), 'يستحق المراجعة', 'r')}
+      ${kpi('أخرى', fmt(counts.other), 'دخول وخروج وغيرها', 'a')}
+    </div></section>
+    <section class="card">
+      <div class="head"><div><strong>تصفية دقيقة</strong><span>اختر مستخدمًا أو كيانًا أو نوع إجراء لعرضه وحده.</span></div></div>
+      <div class="filter-row">
+        ${selectFilter('activity-user', 'المستخدم', userOptions, UI.activityUser, "setActivityFilter('User', this.value)")}
+        ${selectFilter('activity-entity', 'الكيان', entityOptions, UI.activityEntity, "setActivityFilter('Entity', this.value)")}
+        ${selectFilter('activity-action', 'نوع الإجراء', actionOptions, UI.activityAction, "setActivityFilter('Action', this.value)")}
+      </div>
+    </section>
+    <section class="card"><div class="head"><div><strong>نشاط كل مستخدم</strong><span>ملخّص ما قام به كل مستخدم ضمن الفترة والتصفية الحالية.</span></div><small>${userRows.length} مستخدم</small></div>${table(['المستخدم', 'إجمالي العمليات', 'إنشاء', 'تعديل', 'حذف', 'آخر نشاط'], userRows, 'لا يوجد نشاط مطابق')}</section>
+    <section class="card"><div class="head"><div><strong>سجل العمليات</strong><span>الأحدث أولًا. الأحمر حذف أو إلغاء، والأصفر تعديل.</span></div><small>${rows.length} عملية</small></div>${table(['الوقت', 'المستخدم', 'الكيان', 'الرقم', 'الإجراء', 'التفاصيل'], logRows, 'لا توجد بيانات نشاط مطابقة', { cap: 'activity' })}</section>
+  </div>`;
+
+  loadExportModel('activity', {
+    filename: `albisa-activity-${ymd()}.csv`,
+    headers: ['الوقت', 'المستخدم', 'الكيان', 'الرقم', 'الإجراء', 'التفاصيل'],
+    rows: rows.map((row) => [
+      fmtDateTime(row.created_at_ts),
+      row.actor_username,
+      activityEntityLabel(row.entity_type),
+      row.entity_id,
+      activityActionLabel(row.action),
+      formatActivityDetails(row.details),
+    ]),
+    copyText: `سجل النشاط\nالفترة: ${fmtDate(cache.from)} إلى ${fmtDate(cache.to)}\nإجمالي العمليات: ${rows.length}\nإنشاء: ${counts.create}\nتعديل: ${counts.update}\nحذف وإلغاء: ${counts.delete}\nالمستخدمون: ${users.length}`,
+    printTitle: 'سجل النشاط',
+  });
+
+  setStatus('live', `آخر تحديث ${fmtTime()}`);
+}
 
 window.addEventListener('DOMContentLoaded', async () => {
   loadTheme();
