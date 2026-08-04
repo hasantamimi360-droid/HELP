@@ -96,6 +96,8 @@
         <button class="nav-btn" data-tab="debts" onclick="switchTab('debts')"><strong>الديون</strong><span>الذمم المفتوحة وأعمارها</span></button>
         <button class="nav-btn" data-tab="monthly" onclick="switchTab('monthly')"><strong>الأداء الشهري</strong><span>مقارنة شهرية شاملة</span></button>
         <button class="nav-btn" data-tab="purchases" onclick="switchTab('purchases')"><strong>المشتريات</strong><span>تكلفة الشراء والمواد</span></button>
+        <button class="nav-btn" data-tab="movement" onclick="switchTab('movement')"><strong>حركة مادة</strong><span>تتبّع صنف من دخوله حتى نفاده</span></button>
+        <button class="nav-btn" data-tab="activity" onclick="switchTab('activity')"><strong>سجل النشاط</strong><span>من فعل ماذا ومتى</span></button>
         <button class="nav-btn" data-tab="settings" onclick="switchTab('settings')"><strong>الإعدادات</strong><span>الاتصال، المظهر، والجلسة</span></button>
       </nav>
 
@@ -196,6 +198,33 @@
         <div id="purchases-content" class="card muted">جاري التحميل...</div>
       </div>
 
+      <div class="tab" id="tab-movement">
+        <div id="movement-content" class="card muted">جاري التحميل...</div>
+      </div>
+
+      <div class="tab" id="tab-activity">
+        <section class="card filters" id="activity-filters">
+          <div class="head">
+            <div>
+              <strong>فلترة سجل النشاط</strong>
+            </div>
+          </div>
+          <div class="filter-row">
+            <div class="filter"><label for="act-from">من</label><input id="act-from" type="date"></div>
+            <div class="filter"><label for="act-to">إلى</label><input id="act-to" type="date"></div>
+            <div class="quick-presets">
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('activity','today')">اليوم</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('activity','yesterday')">أمس</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('activity','this_week')">هذا الأسبوع</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('activity','this_month')">هذا الشهر</button>
+              <button class="btn btn-soft preset-btn" onclick="applyDatePreset('activity','last_month')">الشهر الماضي</button>
+            </div>
+            <button class="btn btn-primary" onclick="loadActivity()">تطبيق</button>
+          </div>
+        </section>
+        <div id="activity-content" class="card muted">جاري التحميل...</div>
+      </div>
+
       <div class="tab" id="tab-settings">
         <div class="settings">
           <section class="card" id="connection-settings-card">
@@ -265,6 +294,8 @@
     <button class="mobile-nav-btn" data-tab="debts" onclick="switchTab('debts')">الديون</button>
     <button class="mobile-nav-btn" data-tab="monthly" onclick="switchTab('monthly')">شهري</button>
     <button class="mobile-nav-btn" data-tab="purchases" onclick="switchTab('purchases')">المشتريات</button>
+    <button class="mobile-nav-btn" data-tab="movement" onclick="switchTab('movement')">حركة مادة</button>
+    <button class="mobile-nav-btn" data-tab="activity" onclick="switchTab('activity')">النشاط</button>
     <button class="mobile-nav-btn" data-tab="settings" onclick="switchTab('settings')">الإعدادات</button>
   </nav>
 </div>
